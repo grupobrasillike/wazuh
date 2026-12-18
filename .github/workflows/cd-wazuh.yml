@@ -1,0 +1,98 @@
+name: CD - Deploy Wazuh single-node
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_bootstrap:
+        description: "Install Docker and host prerequisites before deploying"
+        type: boolean
+        default: true
+
+concurrency:
+  group: wazuh-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check required secrets
+        env:
+          WAZUH_DEPLOY_HOST: ${{ secrets.WAZUH_DEPLOY_HOST }}
+          WAZUH_DEPLOY_USER: ${{ secrets.WAZUH_DEPLOY_USER }}
+          WAZUH_DEPLOY_SSH_KEY: ${{ secrets.WAZUH_DEPLOY_SSH_KEY }}
+          WAZUH_AGENT_SAN: ${{ secrets.WAZUH_AGENT_SAN }}
+        run: |
+          missing=0
+          for name in WAZUH_DEPLOY_HOST WAZUH_DEPLOY_USER WAZUH_DEPLOY_SSH_KEY WAZUH_AGENT_SAN; do
+            if [ -z "${!name}" ]; then
+              echo "Missing secret: ${name}"
+              missing=1
+            fi
+          done
+          exit "${missing}"
+
+      - name: Install rsync
+        run: sudo apt-get update && sudo apt-get install -y rsync
+
+      - name: Configure SSH
+        env:
+          WAZUH_DEPLOY_SSH_KEY: ${{ secrets.WAZUH_DEPLOY_SSH_KEY }}
+          WAZUH_DEPLOY_HOST: ${{ secrets.WAZUH_DEPLOY_HOST }}
+          WAZUH_DEPLOY_PORT: ${{ secrets.WAZUH_DEPLOY_PORT }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${WAZUH_DEPLOY_SSH_KEY}" > ~/.ssh/wazuh_deploy
+          chmod 600 ~/.ssh/wazuh_deploy
+          port="${WAZUH_DEPLOY_PORT:-22}"
+          ssh-keyscan -p "${port}" -H "${WAZUH_DEPLOY_HOST}" >> ~/.ssh/known_hosts
+
+      - name: Sync deploy files
+        env:
+          WAZUH_DEPLOY_HOST: ${{ secrets.WAZUH_DEPLOY_HOST }}
+          WAZUH_DEPLOY_USER: ${{ secrets.WAZUH_DEPLOY_USER }}
+          WAZUH_DEPLOY_PORT: ${{ secrets.WAZUH_DEPLOY_PORT }}
+        run: |
+          port="${WAZUH_DEPLOY_PORT:-22}"
+          ssh -i ~/.ssh/wazuh_deploy -p "${port}" -o IdentitiesOnly=yes \
+            "${WAZUH_DEPLOY_USER}@${WAZUH_DEPLOY_HOST}" \
+            'sudo mkdir -p /opt/wazuh && sudo chown "$(id -un):$(id -gn)" /opt/wazuh'
+          rsync -az --delete \
+            --exclude 'config/credentials/*.env' \
+            --exclude 'certs/' \
+            --exclude 'wazuh-certificates/' \
+            --exclude 'wazuh-ca/' \
+            --exclude 'wazuh-certs-tool.sh' \
+            -e "ssh -i ${HOME}/.ssh/wazuh_deploy -p ${port} -o IdentitiesOnly=yes" \
+            deploy/ "${WAZUH_DEPLOY_USER}@${WAZUH_DEPLOY_HOST}:/opt/wazuh/"
+
+      - name: Bootstrap host
+        if: ${{ inputs.run_bootstrap }}
+        env:
+          WAZUH_DEPLOY_HOST: ${{ secrets.WAZUH_DEPLOY_HOST }}
+          WAZUH_DEPLOY_USER: ${{ secrets.WAZUH_DEPLOY_USER }}
+          WAZUH_DEPLOY_PORT: ${{ secrets.WAZUH_DEPLOY_PORT }}
+        run: |
+          port="${WAZUH_DEPLOY_PORT:-22}"
+          ssh -i ~/.ssh/wazuh_deploy -p "${port}" -o IdentitiesOnly=yes \
+            "${WAZUH_DEPLOY_USER}@${WAZUH_DEPLOY_HOST}" \
+            "sudo bash /opt/wazuh/scripts/bootstrap-server.sh"
+
+      - name: Deploy stack
+        env:
+          WAZUH_DEPLOY_HOST: ${{ secrets.WAZUH_DEPLOY_HOST }}
+          WAZUH_DEPLOY_USER: ${{ secrets.WAZUH_DEPLOY_USER }}
+          WAZUH_DEPLOY_PORT: ${{ secrets.WAZUH_DEPLOY_PORT }}
+          WAZUH_AGENT_SAN: ${{ secrets.WAZUH_AGENT_SAN }}
+          WAZUH_API_SAN: ${{ secrets.WAZUH_API_SAN }}
+        run: |
+          port="${WAZUH_DEPLOY_PORT:-22}"
+          api_san="${WAZUH_API_SAN:-$WAZUH_AGENT_SAN}"
+          ssh -i ~/.ssh/wazuh_deploy -p "${port}" -o IdentitiesOnly=yes \
+            "${WAZUH_DEPLOY_USER}@${WAZUH_DEPLOY_HOST}" \
+            "sudo WAZUH_AGENT_SAN=$(printf '%q' "${WAZUH_AGENT_SAN}") WAZUH_API_SAN=$(printf '%q' "${api_san}") bash /opt/wazuh/scripts/deploy.sh"

@@ -181,3 +181,10 @@ src/queue/
 src/temp/
 src/feed_temp/
 src/unit_tests/build-agent/*
+
+# Wazuh deploy artifacts generated on the server
+deploy/config/credentials/*.env
+deploy/config/**/certs/
+deploy/wazuh-certificates/
+deploy/wazuh-ca/
+deploy/wazuh-certs-tool.sh
