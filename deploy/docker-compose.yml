@@ -1,11 +1,18 @@
 # Wazuh single-node stack based on wazuh/wazuh-docker v5.0.0
 # Images: wazuh/wazuh-manager, wazuh/wazuh-indexer, wazuh/wazuh-dashboard :5.0.0
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   wazuh.manager:
     image: wazuh/wazuh-manager:5.0.0
     hostname: wazuh.manager
     container_name: single-node-wazuh.manager
     restart: always
+    logging: *default-logging
     depends_on:
       wazuh.indexer:
         condition: service_healthy
@@ -55,6 +62,7 @@ services:
     hostname: wazuh.indexer
     container_name: single-node-wazuh.indexer
     restart: always
+    logging: *default-logging
     secrets:
       - source: indexer_credentials
         target: wazuh-credentials
@@ -94,6 +102,7 @@ services:
     hostname: wazuh.dashboard
     container_name: single-node-wazuh.dashboard
     restart: always
+    logging: *default-logging
     healthcheck:
       test: ["CMD", "curl", "-f", "-k", "-s", "-o", "/dev/null", "https://localhost:443/app/login"]
       interval: 30s
